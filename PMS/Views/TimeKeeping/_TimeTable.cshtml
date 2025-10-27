@@ -1,0 +1,420 @@
+﻿@model PMS.Models.TimeKeepingResponse
+
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/handsontable@14.3.0/dist/handsontable.full.min.css" />
+<div id="timeTimekeeping" style="overflow:auto;">
+    <div id="timeHotContainer"></div>
+
+    <script src="https://cdn.jsdelivr.net/npm/handsontable@14.3.0/dist/handsontable.full.min.js"></script>
+    <script>
+        (function () {
+            const container = document.getElementById('timeHotContainer');
+            
+            // Lấy dữ liệu từ model
+            const timeKeepingData = @Html.Raw(Json.Serialize(Model));
+            if (!timeKeepingData || !timeKeepingData.departmentGroups) {
+                return;
+            }
+
+            // Lấy thông tin quý từ ViewBag
+            const selectedQuarter = @ViewBag.SelectedQuarter;
+            const selectedYear = @ViewBag.SelectedYear;
+
+            // Tránh block nhập liệu
+            let isUpdating = false;
+            
+            // Queue để xử lý batch updates khi paste nhiều cells
+            let updateQueue = [];
+            let updateTimer = null;
+
+            // Tạo danh sách tháng theo quý được chọn
+            let monthNumbers = [];
+            if (selectedQuarter === 0) {
+                // Cả năm - hiển thị tất cả 12 tháng
+                monthNumbers = Array.from({ length: 12 }, (_, i) => i + 1);
+            } else {
+                // Quý cụ thể - chỉ hiển thị 3 tháng
+                const startMonth = (selectedQuarter - 1) * 3 + 1;
+                monthNumbers = [startMonth, startMonth + 1, startMonth + 2];
+            }
+
+            const monthLabels = monthNumbers.map(m => `T${m}`);
+            const subColumns = ['LV', 'H', 'P', 'L', 'OTS', 'CD', 'KL'];
+
+
+            // Nested headers: 2 rows
+            const periodLabel = selectedQuarter === 0 ? 'Tổng hợp cả năm' : `Tổng hợp Q${selectedQuarter}`;
+            const nestedHeaders = [
+                ['Số TT', 'Họ và tên', 'Số TK', ...monthLabels.map(m => ({ label: m, colspan: subColumns.length })), { label: periodLabel, colspan: 1 }],
+                ['', '', '', ...monthLabels.flatMap(() => subColumns), 'Tổng']
+            ];
+
+            // Build columns metadata
+            const baseColumnCount = 3; // STT, Họ và tên, Số TK
+            const totalMonthCols = monthNumbers.length * subColumns.length;
+            const totalColCount = baseColumnCount + totalMonthCols + 1; // +1 for yearly total
+
+            const columns = [];
+            // Base columns
+            columns.push({ data: 0, type: 'numeric', width: 60 });
+            columns.push({ data: 1, type: 'text', width: 180 });
+            columns.push({ data: 2, type: 'text', width: 120 });
+            // Monthly numeric columns
+            for (let i = 0; i < totalMonthCols; i++) {
+                columns.push({ data: baseColumnCount + i, type: 'numeric', numericFormat: { pattern: '0' }, allowInvalid: true, width: 45 });
+            }
+            // Yearly total (read-only for now)
+            columns.push({ data: baseColumnCount + totalMonthCols, type: 'numeric', readOnly: true, width: 70 });
+
+            // Hàm tạo dòng nhóm (in nghiêng, màu xanh)
+            function makeGroupRow(label) {
+                const row = new Array(totalColCount).fill('');
+                row[1] = label;
+                return row;
+            }
+
+            // Hàm tạo dòng nhân viên với dữ liệu thực
+            function makeEmployeeRow(index, employee) {
+                const row = new Array(totalColCount).fill('');
+                row[0] = index;
+                row[1] = employee.fullName;
+                row[2] = employee.bankNo || '';
+                
+                // Điền dữ liệu theo tháng được chọn
+                monthNumbers.forEach((month, index) => {
+                    const monthData = employee.monthlyData[month];
+                    if (monthData) {
+                        const offset = baseColumnCount + index * subColumns.length;
+                        // LV sẽ lấy giá trị từ monthData.lv (đã được xử lý ở backend)
+                        row[offset + 0] = monthData.lv || '';      // LV
+                        row[offset + 1] = monthData.h || '';        // H
+                        row[offset + 2] = monthData.p || '';        // P
+                        row[offset + 3] = monthData.l || '';        // L
+                        row[offset + 4] = monthData.ots || '';      // OT
+                        row[offset + 5] = monthData.cd || '';       // CD
+                        row[offset + 6] = monthData.kl || '';       // KL
+                    }
+                });
+                
+                // Tổng cả năm (LV)
+                row[baseColumnCount + totalMonthCols] = employee.yearlyTotalLV || '';
+                return row;
+            }
+
+            // Tạo dữ liệu từ model thực
+            const data = [];
+            let globalIndex = 1;
+            
+            timeKeepingData.departmentGroups.forEach(dept => {
+                // Thêm dòng nhóm
+                data.push(makeGroupRow(dept.departmentName));
+                
+                // Thêm dòng nhân viên
+                dept.employees.forEach(emp => {
+                    data.push(makeEmployeeRow(globalIndex++, emp));
+                });
+            });
+
+
+            const hot = new Handsontable(container, {
+                data: data,
+                columns: columns,
+                colHeaders: false,
+                rowHeaders: true,
+                nestedHeaders: nestedHeaders,
+                height: calculateHotHeight(),
+                width: '100%',
+                // Tránh lệch header khi hiển thị theo quý: không kéo giãn cột theo bảng
+                stretchH: 'none',
+                manualColumnFreeze: true,
+                manualColumnMove: true,
+                fixedColumnsLeft: 3,
+                autoColumnSize: false,
+                preventOverflow: 'horizontal',
+                
+                // Bật Copy/Paste từ Excel
+                copyPaste: {
+                    enabled: true,
+                    pasteMode: 'overwrite', // Ghi đè dữ liệu cũ
+                    rowsLimit: 1000, // Giới hạn số dòng paste
+                    columnsLimit: 50 // Giới hạn số cột paste
+                },
+                
+                // Bật fill handle để kéo copy nhanh
+                fillHandle: {
+                    direction: 'vertical',
+                    autoInsertRow: false
+                },
+                
+                contextMenu: {
+                    items: {
+                        row_above: {},
+                        row_below: {},
+                        hsep1: '---------',
+                        copy: { name: 'Sao chép (Ctrl+C)' },
+                        cut: { name: 'Cắt (Ctrl+X)' },
+                        hsep2: '---------',
+                        freeze_column: { name: 'Cố định cột' },
+                        unfreeze_column: { name: 'Bỏ cố định cột' },
+                        hsep3: '---------',
+                        undo: {},
+                        redo: {},
+                        clear_custom: {
+                            name: 'Xóa nội dung các ô đã chọn',
+                            callback() { hot.emptySelectedCells(); }
+                        }
+                    }
+                },
+                filters: true,
+                dropdownMenu: true,
+                licenseKey: 'non-commercial-and-evaluation',
+
+                // Tô style cho dòng nhóm
+                cells: function (row, col) {
+                    const cellProperties = {};
+                    const dataAtRow = this.instance.getDataAtRow(row);
+                    // Nếu dòng là dòng nhóm (chỉ có cột 1 có chữ, cột 0 và 2 trống)
+                    if (dataAtRow[1] && dataAtRow[0] === '' && dataAtRow[2] === '') {
+                        cellProperties.readOnly = true;
+                        cellProperties.renderer = function (instance, td, row, col, prop, value, cellProperties) {
+                            td.style.fontStyle = 'italic';
+                            td.style.color = 'blue';
+                            td.style.fontWeight = 'bold';
+                            td.style.background = '#f0f8ff';
+                            td.innerHTML = value;
+                        };
+                    }
+                    return cellProperties;
+                },
+
+                afterChange: function (changes, source) {
+                    if (!changes || source === 'loadData' || source === 'calculation') return;
+                    
+                    const instance = this;
+                    
+                    // Xử lý từng thay đổi
+                    changes.forEach(([row, prop, oldVal, newVal]) => {
+                        // Chỉ process nếu oldVal !== newVal để tránh infinite loop
+                        if (oldVal === newVal) return;
+                        
+                        if (typeof prop === 'number' && prop >= baseColumnCount && prop < baseColumnCount + totalMonthCols) {
+                            // Tính tổng cho từng nhân viên
+                            if (typeof instance.calculateYearlyTotal === 'function') {
+                                instance.calculateYearlyTotal(row);
+                            }
+                            
+                            // Cập nhật database
+                            const rowData = instance.getDataAtRow(row);
+                            
+                            // Kiểm tra nếu đây là dòng nhân viên (không phải dòng group)
+                            if (rowData[0] !== '' && rowData[1] && rowData[2] !== '') {
+                                // Tìm userId từ data gốc
+                                const employeeName = rowData[1];
+                                const userCode = rowData[2];
+                                
+                                // Tìm userId từ timeKeepingData theo Họ tên + Số TK
+                                let userId = null;
+                                const currentBank = rowData[2] || '';
+                                (timeKeepingData.departmentGroups || timeKeepingData.DepartmentGroups || []).forEach(dept => {
+                                    (dept.employees || dept.Employees || []).forEach(emp => {
+                                        const nameMatch = (emp.fullName || emp.FullName) === employeeName;
+                                        const bankMatch = (emp.bankNo || emp.BankNo || '') === currentBank;
+                                        if (nameMatch && bankMatch) {
+                                            userId = emp.userId || emp.UserId;
+                                        }
+                                    });
+                                });
+                                
+                                if (userId) {
+                                    // Tính tháng và field type từ column index
+                                    const columnRelativeIndex = Math.floor((prop - baseColumnCount) / subColumns.length);
+                                    const actualMonth = monthNumbers[columnRelativeIndex];
+                                    const fieldIndex = (prop - baseColumnCount) % subColumns.length;
+                                    const fieldType = subColumns[fieldIndex];
+                                    
+                                    // Lấy năm hiện tại từ filter
+                                    const currentYear = parseInt($('#selectYear').val()) || new Date().getFullYear();
+                                    
+                                    // Thêm vào queue để batch update
+                                    updateQueue.push({
+                                        userId: userId,
+                                        month: actualMonth,
+                                        year: currentYear,
+                                        fieldType: fieldType,
+                                        value: newVal
+                                    });
+                                }
+                            }
+                        }
+                    });
+                    
+                    // Debounce batch update - chờ 500ms sau lần thay đổi cuối
+                    if (updateTimer) clearTimeout(updateTimer);
+                    updateTimer = setTimeout(() => {
+                        processBatchUpdates();
+                    }, 500);
+                },
+
+                afterInit: function() {
+                    // Cập nhật STT ban đầu
+                    if (typeof this.updateRowNumbers === 'function') {
+                        this.updateRowNumbers();
+                    }
+                }
+            });
+
+            // Hàm cập nhật STT tự động cho từng nhóm
+            hot.updateRowNumbers = function() {
+                let currentGroupIndex = 1;
+                const data = this.getData();
+                
+                this.batch(() => {
+                    for (let i = 0; i < data.length; i++) {
+                        const row = data[i];
+                        if (row[1] && row[0] === '' && row[2] === '') {
+                            currentGroupIndex = 1;
+                        } else if (row[0] !== '') {
+                            this.setDataAtCell(i, 0, currentGroupIndex++, 'calculation');
+                        }
+                    }
+                });
+            };
+
+            // Hàm tính tổng cả năm cho một nhân viên
+            hot.calculateYearlyTotal = function(rowIndex) {
+                const rowData = this.getDataAtRow(rowIndex);
+                let yearlyTotal = 0;
+                
+                // Tính tổng LV (Làm việc) cho khoảng thời gian được chọn
+                for (let m = 0; m < monthNumbers.length; m++) {
+                    const offset = baseColumnCount + m * subColumns.length;
+                    yearlyTotal += parseFloat(rowData[offset + 0]) || 0; // LV column
+                }
+                
+                // Cập nhật cột tổng cả năm - hiển thị trống nếu = 0
+                this.setDataAtCell(rowIndex, baseColumnCount + totalMonthCols, yearlyTotal > 0 ? yearlyTotal : '', 'calculation');
+            };
+
+
+            // Hàm tính chiều cao phù hợp
+            function calculateHotHeight() {
+                const windowHeight = window.innerHeight;
+                const offset = 360; // Trừ phần header, filter, padding, navbar, ...
+                const calculated = windowHeight - offset;
+                return Math.max(calculated, 320); // Tối thiểu 320px
+            }
+
+            // Tự động resize khi thay đổi kích thước cửa sổ
+            window.addEventListener('resize', () => {
+                const newHeight = calculateHotHeight();
+                hot.updateSettings({ height: newHeight });
+            });
+
+            // Hàm xử lý batch updates
+            function processBatchUpdates() {
+                if (updateQueue.length === 0) return;
+                
+                const totalUpdates = updateQueue.length;
+                showUpdateNotification('info', `Đang xử lý ${totalUpdates} thay đổi...`);
+                
+                // Process tất cả updates trong queue
+                const promises = updateQueue.map(update => 
+                    updateTimeKeepingData(update.userId, update.month, update.year, update.fieldType, update.value, true)
+                );
+                
+                Promise.all(promises).then(() => {
+                    showUpdateNotification('success', `Đã cập nhật ${totalUpdates} thay đổi thành công!`);
+                    updateQueue = []; // Clear queue
+                }).catch(error => {
+                    showUpdateNotification('error', 'Có lỗi khi cập nhật một số dữ liệu');
+                    updateQueue = []; // Clear queue
+                });
+            }
+            
+            // Hàm cập nhật dữ liệu TimeKeeping
+            function updateTimeKeepingData(userId, month, year, fieldType, value, isBatch = false) {
+                const requestData = {
+                    userId: userId,
+                    month: month,
+                    year: year,
+                    fieldType: fieldType,
+                    value: value === '' || value === null || value === undefined ? null : (parseFloat(value) || 0)
+                };
+
+                return $.ajax({
+                    url: '/TimeKeeping/UpdateTimeKeeping',
+                    type: 'POST',
+                    contentType: 'application/json',
+                    data: JSON.stringify(requestData),
+                    timeout: 10000,
+                    success: function(response) {
+                        if (!isBatch) {
+                            if (response && response.success) {
+                                showUpdateNotification('success', 'Đã cập nhật!');
+                            } else {
+                                showUpdateNotification('error', response ? response.message : 'Lỗi không xác định');
+                            }
+                        }
+                    },
+                    error: function(xhr, status, error) {
+                        if (!isBatch) {
+                            let errorMessage = 'Lỗi kết nối';
+                            if (xhr.responseText) {
+                                try {
+                                    const errorResponse = JSON.parse(xhr.responseText);
+                                    errorMessage = errorResponse.message || errorMessage;
+                                } catch (e) {
+                                    errorMessage = xhr.responseText.substring(0, 100);
+                                }
+                            }
+                            showUpdateNotification('error', errorMessage + ': ' + error);
+                        }
+                    }
+                });
+            }
+
+            // Hàm hiển thị thông báo cập nhật
+            function showUpdateNotification(type, message) {
+                try {
+                    let alertClass, icon;
+                    if (type === 'success') {
+                        alertClass = 'alert-success';
+                        icon = 'fa-check-circle';
+                    } else if (type === 'info') {
+                        alertClass = 'alert-info';
+                        icon = 'fa-info-circle';
+                    } else {
+                        alertClass = 'alert-danger';
+                        icon = 'fa-exclamation-triangle';
+                    }
+                    
+                    const notification = $(`
+                        <div class="alert ${alertClass} alert-dismissible fade show update-notification" role="alert" style="position: fixed; top: 20px; right: 20px; z-index: 99999; min-width: 300px; max-width: 400px;">
+                            <i class="fa ${icon}"></i> ${message}
+                            <button type="button" class="close" data-dismiss="alert">
+                                <span>&times;</span>
+                            </button>
+                        </div>
+                    `);
+                    
+                    $('body').append(notification);
+                    
+                    setTimeout(() => {
+                        try {
+                            notification.alert('close');
+                        } catch (e) {
+                            notification.remove();
+                        }
+                    }, 3000);
+                } catch (error) {
+                    alert(message);
+                }
+            }
+
+        })();
+
+        // Hàm khởi tạo với dữ liệu mẫu (fallback)
+        function initializeWithSampleData() {
+            document.getElementById('timeHotContainer').innerHTML = '<div class="alert alert-info">Không có dữ liệu để hiển thị.</div>';
+        }
+    </script>
+</div>

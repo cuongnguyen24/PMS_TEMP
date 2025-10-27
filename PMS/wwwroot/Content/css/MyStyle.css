@@ -1,0 +1,36 @@
+﻿.objRight{
+    text-align: right;
+}
+.row-head
+{
+    margin-bottom: 8px;
+
+}
+.objright {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+}
+.boldText{
+    font-weight: bold;
+    margin-bottom: 8px;
+}
+.rowFlex{
+    display: flex;
+    align-items:center;
+}
+
+
+.handsontable td {
+    color: #000000 !important; /* đen rõ */
+}
+
+.handsontable .htDimmed {
+    color: black !important;
+}
+
+.handsontable span.colHeader {
+    color: black !important;
+    font-weight: 700 !important; /* chữ đậm vừa */
+}
+
